@@ -8,7 +8,7 @@ import (
 
 func ExampleSeq_range() {
 	// seq 3 7
-	if err := patterns.Run(command.Seq(3.0, 7.0)); err != nil {
+	if err := patterns.Run(command.Seq(7, command.SeqFrom(3))); err != nil {
 		panic(err)
 	}
 	// Output:

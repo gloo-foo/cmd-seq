@@ -8,7 +8,7 @@ import (
 
 func ExampleSeq_step() {
 	// seq 2 2 10
-	if err := patterns.Run(command.Seq(2.0, 2.0, 10.0)); err != nil {
+	if err := patterns.Run(command.Seq(10, command.SeqFrom(2), command.SeqStep(2))); err != nil {
 		panic(err)
 	}
 	// Output:

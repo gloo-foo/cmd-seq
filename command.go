@@ -1,123 +1,88 @@
+// Package command provides seq, which outputs a sequence of numbers.
 package command
 
 import (
 	"context"
+	"math/big"
 
 	gloo "github.com/gloo-foo/framework"
+	"github.com/gloo-foo/framework/patterns"
 )
 
-// Seq returns a Source that generates a numeric sequence, matching GNU seq.
+const (
+	// ErrNumber is the error of a run with a number that is not finite.
+	ErrNumber gloo.Error = "seq: the number is not finite"
+	// ErrStep is the error of a run whose SeqStep is zero.
+	ErrStep gloo.Error = "seq: the step is zero"
+	// ErrFormat is the error of a run whose SeqFormat is not valid.
+	ErrFormat gloo.Error = "seq: invalid format"
+)
+
+// Seq is a source of the numbers from SeqFrom through last, as GNU seq is.
 //
-// Numeric arguments select the bounds:
-//   - Seq(last):              1, 2, ..., last        (increment 1)
-//   - Seq(first, last):       first, ..., last       (increment 1)
-//   - Seq(first, step, last): first, first+step, ... up to last
-//
-// Flags:
-//   - SeqEqualWidth (-w):     zero-pad every number to equal width
-//   - SeqSeparator(s) (-s):   join all numbers with s into a single line
-//   - SeqFormat(f) (-f):      printf-style format applied to each number
-func Seq(args ...any) gloo.Source[[]byte] {
-	nums, opts := partition(args)
-	f := flags{}
-	for _, o := range opts {
-		f = f.with(o)
-	}
-	return seqSource{bounds: boundsFrom(nums), flags: f}
+//   - Q1: Number i is SeqFrom + i*SeqStep, in decimal arithmetic without rounding.
+//     The last number is not after last, in the direction of the step.
+//   - Q2: Each number has as many digits after the point as the longer one of
+//     SeqFrom and SeqStep. No number has an exponent.
+//   - Q3: SeqSeparator is between two numbers. The output is cut into lines at its
+//     newlines.
+//   - Q4: SeqEqualWidth puts zeros between the sign and the digits, up to the width
+//     of the longer one of SeqFrom and last.
+//   - Q5: SeqFormat holds one directive with the verb e, E, f, F, g or G, and "%%"
+//     for a percent sign. Its width and its precision have a maximum of 5 digits.
+//     Without a precision, the precision is 6. SeqFormat replaces Q2 and Q4.
+//   - Q6: A number that is not finite, a step of zero and a wrong format fail with
+//     ErrNumber, ErrStep and ErrFormat.
+//   - Q7: The numbers are not kept in memory.
+func Seq(last SeqNumber, options ...Option) gloo.Source[[]byte] {
+	return source{last: last, settings: gloo.Configure(Settings{separator: "\n", from: 1, step: 1}, options...)}
 }
 
-// bounds describes the numeric walk a seq run performs.
-type bounds struct {
-	first, step, last float64
+// source is the stream of one [Seq] call. It is a value, so it can run again.
+type source struct {
+	settings Settings
+	last     SeqNumber
 }
 
-// partition splits the variadic arguments into numeric bounds (in order) and
-// the remaining flag options. ints are widened to float64 so callers may pass
-// either; everything else is treated as a flag option.
-func partition(args []any) (nums []float64, opts []any) {
-	for _, a := range args {
-		if n, ok := asFloat(a); ok {
-			nums = append(nums, n)
-			continue
+// Stream starts the numbers.
+func (s source) Stream(ctx context.Context) gloo.Stream[[]byte] {
+	text := gloo.Generate(ctx, func(_ context.Context, send func([]byte) bool, sendErr func(error)) {
+		run, format, err := s.prepare()
+		if err != nil {
+			sendErr(err)
+			return
 		}
-		opts = append(opts, a)
-	}
-	return nums, opts
-}
-
-// asFloat reports whether a is a numeric bound and returns its float64 value.
-func asFloat(a any) (float64, bool) {
-	switch v := a.(type) {
-	case float64:
-		return v, true
-	case int:
-		return float64(v), true
-	default:
-		return 0, false
-	}
-}
-
-// boundsFrom maps 1, 2, or 3 numeric arguments onto first/step/last using GNU
-// seq's positional rules. Zero or more than three numbers default to the empty
-// 1..1 walk; first and step default to 1, mirroring GNU.
-func boundsFrom(nums []float64) bounds {
-	b := bounds{first: 1, step: 1, last: 1}
-	switch len(nums) {
-	case 1:
-		b.last = nums[0]
-	case 2:
-		b.first, b.last = nums[0], nums[1]
-	case 3:
-		b.first, b.step, b.last = nums[0], nums[1], nums[2]
-	}
-	return b
-}
-
-// values returns the ordered sequence of numbers the bounds describe. A
-// non-positive walk (step pointing away from last) yields an empty slice, which
-// is exactly GNU seq's behavior for, e.g., `seq 3 1`.
-func (b bounds) values() []float64 {
-	var out []float64
-	for n := b.first; b.inRange(n); n += b.step {
-		out = append(out, n)
-	}
-	return out
-}
-
-// inRange reports whether n has not yet passed last in the walk's direction. A
-// zero step never advances, so it is treated as out of range to avoid looping.
-func (b bounds) inRange(n float64) bool {
-	if b.step > 0 {
-		return n <= b.last
-	}
-	if b.step < 0 {
-		return n >= b.last
-	}
-	return false
-}
-
-// seqSource is the immutable Source produced by Seq. It holds only the parsed
-// bounds and flags; all derived state is computed per Stream call.
-type seqSource struct {
-	flags  flags
-	bounds bounds
-}
-
-// Stream renders the sequence into a byte stream. With a separator the whole
-// run is one joined line; otherwise each number is its own item.
-func (s seqSource) Stream(ctx context.Context) gloo.Stream[[]byte] {
-	lines := render(s.bounds.values(), s.flags)
-	return gloo.Generate(ctx, emit(lines))
-}
-
-// emit returns a producer that sends each pre-rendered line in order, stopping
-// early if the consumer discards the stream.
-func emit(lines [][]byte) func(context.Context, func([]byte) bool, func(error)) {
-	return func(_ context.Context, send func([]byte) bool, _ func(error)) {
-		for _, line := range lines {
-			if !send(line) {
+		separator := ""
+		for number := run.from; run.contains(number); number = new(big.Rat).Add(number, run.step) {
+			if !send([]byte(separator + format(number))) {
 				return
 			}
+			separator = string(s.settings.separator)
+		}
+	})
+	return patterns.Lines().Execute(ctx, text)
+}
+
+// prepare returns the walk and the form of its numbers.
+func (s source) prepare() (walk, numberFormat, error) {
+	numbers := []SeqNumber{SeqNumber(s.settings.from), SeqNumber(s.settings.step), s.last}
+	parsed := make([]decimal, len(numbers))
+	for i, number := range numbers {
+		var err error
+		if parsed[i], err = parse(number); err != nil {
+			return walk{}, nil, err
 		}
 	}
+	from, step, last := parsed[0], parsed[1], parsed[2]
+	if step.value.Sign() == 0 {
+		return walk{}, nil, ErrStep
+	}
+	format, err := s.settings.numberFormat(from, step, last)
+	return walk{from: from.value, step: step.value, last: last.value}, format, err
 }
+
+// walk is the numbers from from through last.
+type walk struct{ from, step, last *big.Rat }
+
+// contains reports whether number is not after the last number.
+func (w walk) contains(number *big.Rat) bool { return number.Cmp(w.last)*w.step.Sign() <= 0 }

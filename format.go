@@ -2,117 +2,90 @@ package command
 
 import (
 	"fmt"
+	"math/big"
+	"regexp"
+	"strconv"
 	"strings"
 )
 
-// render turns the numeric sequence into the byte lines a stream emits. With a
-// separator set, every number is joined onto a single line; otherwise each
-// number becomes its own line.
-func render(nums []float64, f flags) [][]byte {
-	format := formatter(nums, f)
-	texts := formatAll(nums, format)
-	if f.separator.isSet {
-		return [][]byte{[]byte(strings.Join(texts, f.separator.value))}
+// decimal is a number, with its value and its digits.
+type decimal struct {
+	value *big.Rat
+	text  string
+}
+
+// parse returns the shortest decimal that stands for number, or ErrNumber.
+func parse(number SeqNumber) (decimal, error) {
+	text := strconv.FormatFloat(float64(number)+0, 'f', -1, 64)
+	value, isFinite := new(big.Rat).SetString(text)
+	if !isFinite {
+		return decimal{}, ErrNumber.With(nil, "number", text)
 	}
-	return toLines(texts)
+	return decimal{value: value, text: text}, nil
 }
 
-// formatAll applies format to every number, preserving order.
-func formatAll(nums []float64, format numberFormat) []string {
-	texts := make([]string, len(nums))
-	for i, n := range nums {
-		texts[i] = format(number(n))
+// whole returns the number of characters before the point.
+func (d decimal) whole() int {
+	before, _, _ := strings.Cut(d.text, ".")
+	return len(before)
+}
+
+// precision returns the number of digits after the point.
+func (d decimal) precision() int {
+	_, after, _ := strings.Cut(d.text, ".")
+	return len(after)
+}
+
+// numberFormat returns the text of a number.
+type numberFormat func(*big.Rat) string
+
+// numberFormat returns the form that the settings select, or ErrFormat.
+func (s Settings) numberFormat(from, step, last decimal) (numberFormat, error) {
+	if s.format != "" {
+		return s.format.compile()
 	}
-	return texts
-}
-
-// toLines wraps each formatted number as its own byte line.
-func toLines(texts []string) [][]byte {
-	lines := make([][]byte, len(texts))
-	for i, t := range texts {
-		lines[i] = []byte(t)
+	precision := max(from.precision(), step.precision())
+	if !s.isEqualWidth {
+		return func(number *big.Rat) string { return number.FloatString(precision) }, nil
 	}
-	return lines
-}
-
-// number is one value of the generated sequence.
-type number float64
-
-// numberFormat renders a single number to its textual form.
-type numberFormat func(number) string
-
-// formatter selects the rendering rule for a run. An explicit -f format wins; a
-// -w equal-width run zero-pads to a common width and precision; otherwise GNU's
-// default %g rendering is used.
-func formatter(nums []float64, f flags) numberFormat {
-	if f.format != "" {
-		return sprintfFormat(f.format)
+	size := max(from.whole(), last.whole())
+	if precision > 0 {
+		size += 1 + precision
 	}
-	if f.isEqualWidth {
-		return paddedFormat(equalWidth(nums))
-	}
-	return plainFormat
+	return func(number *big.Rat) string { return pad(rendering(number.FloatString(precision)), width(size)) }, nil
 }
 
-// sprintfFormat renders each number through a printf-style format string (-f).
-func sprintfFormat(format SeqFormat) numberFormat {
-	return func(n number) string {
-		return fmt.Sprintf(string(format), float64(n))
-	}
-}
-
-// plainFormat is GNU seq's default %g rendering.
-func plainFormat(n number) string {
-	return fmt.Sprintf("%g", float64(n))
-}
-
-// padding is the common field width and decimal precision a -w run pads every
-// number to, matching GNU seq's equal-width alignment.
-type padding struct {
-	width, precision int
-}
-
-// paddedFormat renders each number with a fixed precision, zero-padded (after
-// the sign) to a common width, so the whole sequence lines up like GNU's -w.
-func paddedFormat(p padding) numberFormat {
-	return func(n number) string {
-		return fmt.Sprintf("%0*.*f", p.width, p.precision, float64(n))
-	}
-}
-
-// equalWidth computes the padding for a -w run: the precision is the most
-// fractional digits any value needs, and the width is the widest rendering at
-// that precision (so signs and integer digits all align).
-func equalWidth(nums []float64) padding {
-	precision := maxPrecision(nums)
-	width := 0
-	for _, n := range nums {
-		if w := len(fmt.Sprintf("%.*f", precision, n)); w > width {
-			width = w
-		}
-	}
-	return padding{width: width, precision: precision}
-}
-
-// maxPrecision returns the largest number of fractional digits in the default
-// %g rendering of any value, which is the precision GNU's -w uses throughout.
-func maxPrecision(nums []float64) int {
-	precision := 0
-	for _, n := range nums {
-		if p := fractionDigits(rendering(plainFormat(number(n)))); p > precision {
-			precision = p
-		}
-	}
-	return precision
-}
-
-// rendering is a number's textual form, as produced by a numberFormat.
+// rendering is the text of a number.
 type rendering string
 
-// fractionDigits counts the digits after the decimal point in a %g rendering.
-func fractionDigits(r rendering) int {
-	if i := strings.IndexByte(string(r), '.'); i >= 0 {
-		return len(r) - i - 1
+// width is a number of characters.
+type width int
+
+// pad puts zeros between the sign and the digits, up to size characters. No
+// text is longer than size.
+func pad(text rendering, size width) string {
+	digits, isNegative := strings.CutPrefix(string(text), "-")
+	zeros := strings.Repeat("0", int(size)-len(text))
+	if isNegative {
+		return "-" + zeros + digits
 	}
-	return 0
+	return zeros + digits
+}
+
+// compile returns the form of the numbers, or ErrFormat.
+func (v SeqFormat) compile() (numberFormat, error) {
+	directive := regexp.MustCompile(`^((?:[^%]|%%)*%[-+ #0]*[0-9]{0,5})(\.[0-9]{0,5})?([efgEFG](?:[^%]|%%)*)$`)
+	parts := directive.FindStringSubmatch(string(v))
+	if parts == nil {
+		return nil, ErrFormat.With(nil, "format", string(v))
+	}
+	precision := parts[2]
+	if precision == "" {
+		precision = ".6"
+	}
+	layout := parts[1] + precision + parts[3]
+	return func(number *big.Rat) string {
+		value, _ := number.Float64()
+		return fmt.Sprintf(layout, value)
+	}, nil
 }

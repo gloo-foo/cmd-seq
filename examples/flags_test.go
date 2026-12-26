@@ -8,7 +8,7 @@ import (
 
 func ExampleSeq_equalWidth() {
 	// seq -w 8 11
-	if err := patterns.Run(command.Seq(8.0, 11.0, command.SeqEqualWidth)); err != nil {
+	if err := patterns.Run(command.Seq(11, command.SeqFrom(8), command.SeqEqualWidth)); err != nil {
 		panic(err)
 	}
 	// Output:
@@ -20,7 +20,7 @@ func ExampleSeq_equalWidth() {
 
 func ExampleSeq_separator() {
 	// seq -s, 1 5
-	if err := patterns.Run(command.Seq(1.0, 5.0, command.SeqSeparator(","))); err != nil {
+	if err := patterns.Run(command.Seq(5, command.SeqSeparator(","))); err != nil {
 		panic(err)
 	}
 	// Output:
@@ -29,7 +29,7 @@ func ExampleSeq_separator() {
 
 func ExampleSeq_format() {
 	// seq -f %.2f 1 3
-	if err := patterns.Run(command.Seq(1.0, 3.0, command.SeqFormat("%.2f"))); err != nil {
+	if err := patterns.Run(command.Seq(3, command.SeqFormat("%.2f"))); err != nil {
 		panic(err)
 	}
 	// Output:

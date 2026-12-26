@@ -1,167 +1,111 @@
 package command_test
 
 import (
-	"context"
+	"errors"
+	"math"
+	"strings"
 	"testing"
 
 	gloo "github.com/gloo-foo/framework"
+	"github.com/gloo-foo/framework/patterns"
 
 	command "github.com/gloo-foo/cmd-seq"
 )
 
-func collect(t *testing.T, src gloo.Source[[]byte]) []string {
+// output returns the lines of a source, each with a newline, and its error.
+func output(t *testing.T, source gloo.Source[[]byte]) (string, error) {
 	t.Helper()
-	got, err := gloo.Collect(context.Background(), src.Stream(context.Background()))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	result := make([]string, len(got))
-	for i, b := range got {
-		result[i] = string(b)
-	}
-	return result
-}
-
-func assertStrings(t *testing.T, got, want []string) {
-	t.Helper()
-	if len(got) != len(want) {
-		t.Fatalf("got %d items %v, want %d items %v", len(got), got, len(want), want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("item %d: got %q, want %q", i, got[i], want[i])
+	var lines []string
+	var err error
+	for item := range source.Stream(t.Context()).Chan() {
+		if item.Error != nil {
+			err = item.Error
+			continue
 		}
+		lines = append(lines, string(item.Value)+"\n")
+	}
+	return strings.Join(lines, ""), err
+}
+
+func TestSeq(t *testing.T) {
+	for _, tt := range []struct {
+		wantErr error
+		name    string
+		want    string
+		options []command.Option
+		last    command.SeqNumber
+	}{
+		{name: "Q1 to the last number", last: 3, want: "1\n2\n3\n"},
+		{name: "Q1 one number", last: 1, want: "1\n"},
+		{name: "Q1 no number", last: 0},
+		{name: "Q1 a start", last: 5, options: []command.Option{command.SeqFrom(3)}, want: "3\n4\n5\n"},
+		{name: "Q1 a step", last: 10, options: []command.Option{command.SeqFrom(1), command.SeqStep(4)}, want: "1\n5\n9\n"},
+		{name: "Q1 down", last: 1, options: []command.Option{command.SeqFrom(3), command.SeqStep(-1)}, want: "3\n2\n1\n"},
+		{name: "Q1 the wrong direction", last: 3, options: []command.Option{command.SeqStep(-1)}},
+		{name: "Q1 decimals without rounding", last: 1, options: []command.Option{command.SeqFrom(0), command.SeqStep(0.1)}, want: "0.0\n0.1\n0.2\n0.3\n0.4\n0.5\n0.6\n0.7\n0.8\n0.9\n1.0\n"},
+		{name: "Q1 many steps", last: 1000, options: []command.Option{command.SeqFrom(999.7), command.SeqStep(0.1)}, want: "999.7\n999.8\n999.9\n1000.0\n"},
+		{name: "Q2 the digits of the start", last: 3, options: []command.Option{command.SeqFrom(0.25)}, want: "0.25\n1.25\n2.25\n"},
+		{name: "Q2 the digits of the step", last: 2, options: []command.Option{command.SeqStep(0.25)}, want: "1.00\n1.25\n1.50\n1.75\n2.00\n"},
+		{name: "Q2 the last number has no effect", last: 2.75, want: "1\n2\n"},
+		{name: "Q2 no exponent", last: 1000001, options: []command.Option{command.SeqFrom(1000000)}, want: "1000000\n1000001\n"},
+		{name: "Q2 a small number", last: 0.00002, options: []command.Option{command.SeqFrom(0.00001), command.SeqStep(0.00001)}, want: "0.00001\n0.00002\n"},
+		{name: "Q2 negative zero", last: 1, options: []command.Option{command.SeqFrom(math.Copysign(0, -1))}, want: "0\n1\n"},
+		{name: "Q4 the width of negative zero", last: 1, options: []command.Option{command.SeqFrom(math.Copysign(0, -1)), command.SeqEqualWidth}, want: "0\n1\n"},
+		{name: "Q3 a separator", last: 3, options: []command.Option{command.SeqSeparator(", ")}, want: "1, 2, 3\n"},
+		{name: "Q3 an empty separator", last: 3, options: []command.Option{command.SeqSeparator("")}, want: "123\n"},
+		{name: "Q3 a separator with a newline", last: 3, options: []command.Option{command.SeqSeparator(";\n")}, want: "1;\n2;\n3\n"},
+		{name: "Q3 a separator for one number", last: 1, options: []command.Option{command.SeqSeparator(",")}, want: "1\n"},
+		{name: "Q3 a separator for no number", last: 0, options: []command.Option{command.SeqSeparator(",")}},
+		{name: "Q4 the width of the last number", last: 10, options: []command.Option{command.SeqFrom(9), command.SeqEqualWidth}, want: "09\n10\n"},
+		{name: "Q4 a last number that is not reached", last: 10, options: []command.Option{command.SeqStep(5), command.SeqEqualWidth}, want: "01\n06\n"},
+		{name: "Q4 a sign", last: 5, options: []command.Option{command.SeqFrom(-5), command.SeqStep(5), command.SeqEqualWidth}, want: "-5\n00\n05\n"},
+		{name: "Q4 negative numbers with zeros", last: 2, options: []command.Option{command.SeqFrom(-10), command.SeqStep(4), command.SeqEqualWidth}, want: "-10\n-06\n-02\n002\n"},
+		{name: "Q4 decimals", last: 10, options: []command.Option{command.SeqFrom(0.5), command.SeqStep(2.25), command.SeqEqualWidth}, want: "00.50\n02.75\n05.00\n07.25\n09.50\n"},
+		{name: "Q4 a long last number", last: 2.125, options: []command.Option{command.SeqStep(0.5), command.SeqEqualWidth}, want: "1.0\n1.5\n2.0\n"},
+		{name: "Q4 the default", last: 10, options: []command.Option{command.SeqFrom(9), command.SeqEqualWidth, command.SeqNoEqualWidth}, want: "9\n10\n"},
+		{name: "Q5 a precision", last: 2, options: []command.Option{command.SeqFormat("%.2f")}, want: "1.00\n2.00\n"},
+		{name: "Q5 text and percent signs", last: 2, options: []command.Option{command.SeqFormat("%% a%5.1fb%%")}, want: "% a  1.0b%\n% a  2.0b%\n"},
+		{name: "Q5 the precision of g", last: 1234567, options: []command.Option{command.SeqFrom(1234567), command.SeqFormat("%g")}, want: "1.23457e+06\n"},
+		{name: "Q5 the precision of e", last: 1, options: []command.Option{command.SeqFormat("%e")}, want: "1.000000e+00\n"},
+		{name: "Q5 capital verbs", last: 1000000, options: []command.Option{command.SeqFrom(1000000), command.SeqFormat("%G")}, want: "1E+06\n"},
+		{name: "Q5 a precision without digits", last: 1.5, options: []command.Option{command.SeqFrom(1.5), command.SeqFormat("%.f")}, want: "2\n"},
+		{name: "Q5 flags", last: 1, options: []command.Option{command.SeqFormat("%+08.2f")}, want: "+0001.00\n"},
+		{name: "Q5 at the left", last: 1, options: []command.Option{command.SeqFormat("%-6gx")}, want: "1     x\n"},
+		{name: "Q5 all zeros", last: 1, options: []command.Option{command.SeqFormat("%#g")}, want: "1.00000\n"},
+		{name: "Q6 the format x", last: 1, options: []command.Option{command.SeqFormat("x")}, wantErr: command.ErrFormat},
+		{name: "Q6 the format %", last: 1, options: []command.Option{command.SeqFormat("%")}, wantErr: command.ErrFormat},
+		{name: "Q6 the format %d", last: 1, options: []command.Option{command.SeqFormat("%d")}, wantErr: command.ErrFormat},
+		{name: "Q6 the format %g%g", last: 1, options: []command.Option{command.SeqFormat("%g%g")}, wantErr: command.ErrFormat},
+		{name: "Q6 the format %s", last: 1, options: []command.Option{command.SeqFormat("%s")}, wantErr: command.ErrFormat},
+		{name: "Q6 the format %5", last: 1, options: []command.Option{command.SeqFormat("%5")}, wantErr: command.ErrFormat},
+		{name: "Q6 the format %123456f", last: 1, options: []command.Option{command.SeqFormat("%123456f")}, wantErr: command.ErrFormat},
+		{name: "Q6 the format %.123456f", last: 1, options: []command.Option{command.SeqFormat("%.123456f")}, wantErr: command.ErrFormat},
+		{name: "Q6 the format %%", last: 1, options: []command.Option{command.SeqFormat("%%")}, wantErr: command.ErrFormat},
+		{name: "Q6 the format %g%", last: 1, options: []command.Option{command.SeqFormat("%g%")}, wantErr: command.ErrFormat},
+		{name: "Q6 a step of zero", last: 3, options: []command.Option{command.SeqStep(0)}, wantErr: command.ErrStep},
+		{name: "Q6 no finite last", last: command.SeqNumber(math.NaN()), wantErr: command.ErrNumber},
+		{name: "Q6 no finite last", last: command.SeqNumber(math.Inf(1)), wantErr: command.ErrNumber},
+		{name: "Q6 no finite start", last: 1, options: []command.Option{command.SeqFrom(math.Inf(-1))}, wantErr: command.ErrNumber},
+		{name: "Q6 no finite step", last: 1, options: []command.Option{command.SeqStep(math.Inf(1))}, wantErr: command.ErrNumber},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			source := command.Seq(tt.last, tt.options...)
+			for range 2 {
+				got, err := output(t, source)
+				if !errors.Is(err, tt.wantErr) || got != tt.want {
+					t.Errorf("got %q, %v, want %q, %v", got, err, tt.want, tt.wantErr)
+				}
+			}
+		})
 	}
 }
 
-func TestSeq_SingleArg(t *testing.T) {
-	assertStrings(t, collect(t, command.Seq(3)), []string{"1", "2", "3"})
-}
-
-func TestSeq_Range(t *testing.T) {
-	assertStrings(t, collect(t, command.Seq(2, 5)), []string{"2", "3", "4", "5"})
-}
-
-func TestSeq_Step(t *testing.T) {
-	assertStrings(t, collect(t, command.Seq(1, 2, 7)), []string{"1", "3", "5", "7"})
-}
-
-func TestSeq_EqualWidth(t *testing.T) {
-	got := collect(t, command.Seq(8, 11, command.SeqEqualWidth))
-	assertStrings(t, got, []string{"08", "09", "10", "11"})
-}
-
-func TestSeq_EqualWidthSingleDigits(t *testing.T) {
-	got := collect(t, command.Seq(1, 5, command.SeqEqualWidth))
-	assertStrings(t, got, []string{"1", "2", "3", "4", "5"})
-}
-
-func TestSeq_EqualWidthLargeRange(t *testing.T) {
-	got := collect(t, command.Seq(1, 100, command.SeqEqualWidth))
-	if got[0] != "001" {
-		t.Errorf("first item: got %q, want %q", got[0], "001")
+func TestSeqEndsWhenTheConsumerStops(t *testing.T) {
+	first, err := gloo.Collect(
+		t.Context(),
+		patterns.Take[[]byte](2).Execute(t.Context(), command.Seq(1e300).Stream(t.Context())),
+	)
+	if err != nil || len(first) != 2 || string(first[1]) != "2" {
+		t.Errorf("Q7: got %q, %v", first, err)
 	}
-	if got[99] != "100" {
-		t.Errorf("last item: got %q, want %q", got[99], "100")
-	}
-}
-
-func TestSeq_Separator(t *testing.T) {
-	got := collect(t, command.Seq(1, 4, command.SeqSeparator(", ")))
-	assertStrings(t, got, []string{"1, 2, 3, 4"})
-}
-
-func TestSeq_SeparatorColon(t *testing.T) {
-	got := collect(t, command.Seq(1, 3, command.SeqSeparator(":")))
-	assertStrings(t, got, []string{"1:2:3"})
-}
-
-func TestSeq_EmptySeparatorJoinsWithNothing(t *testing.T) {
-	// seq -s '' 1 3 -> an explicitly empty separator still joins the whole run
-	// onto a single line, with nothing between the numbers.
-	got := collect(t, command.Seq(1, 3, command.SeqSeparator("")))
-	assertStrings(t, got, []string{"123"})
-}
-
-func TestSeq_UnknownOptionIsIgnored(t *testing.T) {
-	// A non-numeric argument of an unrecognized type is not a seq option; it is
-	// ignored and the sequence renders as if it were absent.
-	got := collect(t, command.Seq(1, 3, struct{}{}))
-	assertStrings(t, got, []string{"1", "2", "3"})
-}
-
-func TestSeq_Format(t *testing.T) {
-	got := collect(t, command.Seq(1, 3, command.SeqFormat("%05.2f")))
-	assertStrings(t, got, []string{"01.00", "02.00", "03.00"})
-}
-
-func TestSeq_FormatSimple(t *testing.T) {
-	got := collect(t, command.Seq(1, 3, command.SeqFormat("%.0f")))
-	assertStrings(t, got, []string{"1", "2", "3"})
-}
-
-func TestSeq_SeparatorAndFormat(t *testing.T) {
-	got := collect(t, command.Seq(1, 3, command.SeqSeparator(" "), command.SeqFormat("%02.0f")))
-	assertStrings(t, got, []string{"01 02 03"})
-}
-
-func TestSeq_DescendingNegativeStep(t *testing.T) {
-	// seq 5 -1 1 walks downward and is inclusive of last.
-	assertStrings(t, collect(t, command.Seq(5, -1, 1)), []string{"5", "4", "3", "2", "1"})
-}
-
-func TestSeq_NegativeStepLargerStride(t *testing.T) {
-	// seq 10 -2 1 stops at the last value not below 1.
-	assertStrings(t, collect(t, command.Seq(10, -2, 1)), []string{"10", "8", "6", "4", "2"})
-}
-
-func TestSeq_DescendingWithoutNegativeStepIsEmpty(t *testing.T) {
-	// seq 3 1 with the default +1 step never reaches a value <= 1, so GNU emits
-	// nothing.
-	assertStrings(t, collect(t, command.Seq(3, 1)), []string{})
-}
-
-func TestSeq_ZeroStepIsEmpty(t *testing.T) {
-	// A zero step can never advance; rather than loop forever, the walk is empty.
-	assertStrings(t, collect(t, command.Seq(1.0, 0.0, 5.0)), []string{})
-}
-
-func TestSeq_FloatIncrement(t *testing.T) {
-	// seq 1 0.5 2.5 -> fractional steps render with %g by default.
-	assertStrings(t, collect(t, command.Seq(1.0, 0.5, 2.5)), []string{"1", "1.5", "2", "2.5"})
-}
-
-func TestSeq_EqualWidthFractional(t *testing.T) {
-	// seq -w 8 0.5 10 -> a fixed one-decimal precision, zero-padded to width 4,
-	// matching GNU exactly (08.0 .. 10.0).
-	got := collect(t, command.Seq(8.0, 0.5, 10.0, command.SeqEqualWidth))
-	assertStrings(t, got, []string{"08.0", "08.5", "09.0", "09.5", "10.0"})
-}
-
-func TestSeq_EqualWidthNegativeFractional(t *testing.T) {
-	// seq -w -1 0.5 1 -> zero padding lands after the sign: -1.0, ..., 00.0, 01.0.
-	got := collect(t, command.Seq(-1.0, 0.5, 1.0, command.SeqEqualWidth))
-	assertStrings(t, got, []string{"-1.0", "-0.5", "00.0", "00.5", "01.0"})
-}
-
-func TestSeq_NoEqualWidthMatchesDefault(t *testing.T) {
-	// The disabled -w form behaves exactly like passing no flag.
-	got := collect(t, command.Seq(8, 11, command.SeqNoEqualWidth))
-	assertStrings(t, got, []string{"8", "9", "10", "11"})
-}
-
-// TestSeq_DiscardStopsProducer pulls a single item and then discards the stream.
-// The framework's generator uses an unbuffered channel, so the producer blocks
-// on the next send; the discard makes that send report false, exercising the
-// early-return path in emit.
-func TestSeq_DiscardStopsProducer(t *testing.T) {
-	stream := command.Seq(1, 1000).Stream(context.Background())
-	first := <-stream.Chan()
-	if first.Error != nil {
-		t.Fatalf("unexpected error: %v", first.Error)
-	}
-	if got := string(first.Value); got != "1" {
-		t.Fatalf("first item: got %q, want %q", got, "1")
-	}
-	stream.Discard()
 }

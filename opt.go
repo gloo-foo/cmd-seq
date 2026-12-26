@@ -1,47 +1,55 @@
 package command
 
-// seqEqualWidthFlag zero-pads numbers to equal width (-w).
+import gloo "github.com/gloo-foo/framework"
+
+// Option is one setting of [Seq]. The options are [SeqFrom], [SeqStep],
+// [SeqSeparator], [SeqFormat] and [SeqEqualWidth].
+type Option = gloo.Option[Settings]
+
+// SeqNumber is a number of a sequence.
+type SeqNumber float64
+
+// SeqFrom is the first number. Default: 1.
+type SeqFrom SeqNumber
+
+// SeqStep is the difference between two numbers. Default: 1.
+type SeqStep SeqNumber
+
+// SeqSeparator is the text between two numbers (-s). Default: a newline.
+type SeqSeparator string
+
+// SeqFormat is the printf form of each number (-f), such as "%.2f".
+type SeqFormat string
+
 type seqEqualWidthFlag bool
 
 const (
-	// SeqEqualWidth (-w): zero-pad every number to equal width.
+	// SeqEqualWidth puts zeros before the numbers to give them one width (-w).
 	SeqEqualWidth seqEqualWidthFlag = true
-	// SeqNoEqualWidth is the default: no equal-width padding.
+	// SeqNoEqualWidth is the default: do not add zeros.
 	SeqNoEqualWidth seqEqualWidthFlag = false
 )
 
-// SeqSeparator is the -s option value: the separator between numbers. When
-// set, all numbers are emitted as a single line joined by this separator.
-type SeqSeparator string
-
-// SeqFormat is the -f option value: a printf-style format string applied to
-// each number.
-type SeqFormat string
-
-// separatorSpec records whether -s was passed and its value, so an explicit
-// empty separator still joins the whole run onto one line.
-type separatorSpec struct {
-	value string
-	isSet bool
-}
-
-// flags is the parsed flag state for one Seq run.
-type flags struct {
+// Settings is what the options of one [Seq] call select.
+type Settings struct {
+	separator    SeqSeparator
 	format       SeqFormat
-	separator    separatorSpec
-	isEqualWidth bool
+	from         SeqFrom
+	step         SeqStep
+	isEqualWidth seqEqualWidthFlag
 }
 
-// with folds one option value into the flags, returning the updated copy.
-// Values of unrecognized types are ignored.
-func (f flags) with(o any) flags {
-	switch v := o.(type) {
-	case seqEqualWidthFlag:
-		f.isEqualWidth = bool(v)
-	case SeqSeparator:
-		f.separator = separatorSpec{value: string(v), isSet: true}
-	case SeqFormat:
-		f.format = v
-	}
-	return f
-}
+// Configure sets the first number.
+func (v SeqFrom) Configure(s Settings) Settings { s.from = v; return s }
+
+// Configure sets the difference between two numbers.
+func (v SeqStep) Configure(s Settings) Settings { s.step = v; return s }
+
+// Configure sets the text between two numbers.
+func (v SeqSeparator) Configure(s Settings) Settings { s.separator = v; return s }
+
+// Configure sets the form of each number.
+func (v SeqFormat) Configure(s Settings) Settings { s.format = v; return s }
+
+// Configure selects whether the numbers get one width.
+func (v seqEqualWidthFlag) Configure(s Settings) Settings { s.isEqualWidth = v; return s }
