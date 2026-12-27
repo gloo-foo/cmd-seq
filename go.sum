@@ -2,8 +2,8 @@ github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/destel/rill v0.8.1 h1:tJTit7kljOy2i2kqP4zHG1dUA452VpMK/myYRy5SY28=
 github.com/destel/rill v0.8.1/go.mod h1:srKuXzvGqINUEGYR5b/iwvW+L9/S35RxVHWGYbXNoO4=
-github.com/gloo-foo/framework v0.4.0 h1:+fZJoiOCzwOju7zZh1MuYR4B54QmomEN+zTOj/N0Jfs=
-github.com/gloo-foo/framework v0.4.0/go.mod h1:wwCIsoztpWKpGD/VPfMY05IcG45J9iYYKGExpnrE1YE=
+github.com/gloo-foo/framework v0.8.0 h1:eds3fZvwABrHGpVEtQ/1+P4HRgdkaLCabq07M90luUI=
+github.com/gloo-foo/framework v0.8.0/go.mod h1:wwCIsoztpWKpGD/VPfMY05IcG45J9iYYKGExpnrE1YE=
 github.com/gomatic/go-error v0.3.15 h1:mvde+puXMhESGfa+CEGWYOKmfS7c8P9pe4JQjON8yxg=
 github.com/gomatic/go-error v0.3.15/go.mod h1:QVlrIcHreFp6u7n5UZiez8+eDllnV8eWP3vlDHSWnCo=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=

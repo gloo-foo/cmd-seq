@@ -4,7 +4,7 @@ go 1.26.4
 
 require (
 	github.com/destel/rill v0.8.1 // indirect
-	github.com/gloo-foo/framework v0.4.0
+	github.com/gloo-foo/framework v0.8.0
 )
 
 require (
